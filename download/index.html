@@ -121,5 +121,15 @@ details > div { padding: 0 16px 12px; }
 
 <p class="meta">تحتاج مساعدة؟ افتح سبّاق ← «مراسلة الدعم». · <a href="../privacy.html">سياسة الخصوصية</a> · <a href="../delete-account.html">حذف الحساب</a></p>
 </main>
+<script>
+// A marketing agent's link (?a=<8 letters>): the same release, carrying the agent's code (the agent-apk function marks
+// the file and sends the plain release for any code it does not know). Anything else keeps the plain release.
+(function () {
+  var a = (new URLSearchParams(location.search).get("a") || "").toLowerCase().trim();
+  if (!/^[2-9a-hjkmnp-z]{8}$/.test(a)) return;
+  var link = document.getElementById("apk");
+  if (link) link.href = "https://rxioktlmecdpuyokyatl.supabase.co/functions/v1/agent-apk?a=" + a;
+})();
+</script>
 </body>
 </html>
