@@ -128,7 +128,10 @@ details > div { padding: 0 16px 12px; }
   var a = (new URLSearchParams(location.search).get("a") || "").toLowerCase().trim();
   if (!/^[2-9a-hjkmnp-z]{8}$/.test(a)) return;
   var link = document.getElementById("apk");
-  if (link) link.href = "https://rxioktlmecdpuyokyatl.supabase.co/functions/v1/agent-apk?a=" + a;
+  // The page's own file goes with it, so an agent's driver gets the build this page offers (owner 2026-12-12).
+  var file = link ? (link.getAttribute("href") || "").split("/").pop() : "";
+  if (link) link.href = "https://rxioktlmecdpuyokyatl.supabase.co/functions/v1/agent-apk?a=" + a +
+    (/^sabbaq-[0-9][0-9A-Za-z._-]{0,60}\.apk$/.test(file) ? "&f=" + encodeURIComponent(file) : "");
 })();
 </script>
 </body>
