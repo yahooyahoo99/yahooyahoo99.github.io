@@ -1,0 +1,129 @@
+"""Sabbaq's files on GitHub (Sabbaq migration 0384): the jobs come from the server (mirror_jobs), each result goes back to it
+(mirror_report). An upload is read back from GitHub and its digest compared before it is reported; the server checks its size
+again before any driver is sent to it. Every failure is reported with its reason and tried again later by the server's schedule."""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+URL = os.environ["SUPABASE_URL"].rstrip("/")
+KEY = os.environ["SUPABASE_KEY"]
+REPO = os.environ["REPO"]
+TIMEOUT = 120
+
+
+def rpc(name, body):
+    req = urllib.request.Request(f"{URL}/rest/v1/rpc/{name}", data=json.dumps(body).encode(), method="POST",
+                                 headers={"apikey": KEY, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read() or b"null")
+
+
+def fetch(url):
+    """The body and headers; raises on anything but 200, and on a body shorter than announced."""
+    req = urllib.request.Request(url, headers={"User-Agent": "sabbaq-downloads", "Cache-Control": "no-cache"})
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        if r.status != 200:
+            raise RuntimeError(f"{r.status} {url}")
+        data = r.read()
+        want = r.headers.get("Content-Length")
+        if want is not None and int(want) != len(data):
+            raise RuntimeError(f"short body {len(data)}/{want}")
+        return data, r.headers
+
+
+def gh(*args, ok_missing=False):
+    p = subprocess.run(["gh", *args, "-R", REPO], capture_output=True, text=True)
+    if p.returncode != 0:
+        if ok_missing and ("not found" in p.stderr.lower() or "404" in p.stderr):
+            return False
+        raise RuntimeError(f"gh {args[0]} {args[1]}: {p.stderr.strip()[:200]}")
+    return True
+
+
+def ensure_release(tag):
+    if not gh("release", "view", tag, ok_missing=True):
+        gh("release", "create", tag, "--title", tag, "--latest=false",
+           "--notes", "Sabbaq download files, kept by the server (do not edit by hand).")
+
+
+def read_back(tag, asset, want_sha, size):
+    url = f"https://github.com/{REPO}/releases/download/{tag}/{asset}"
+    last = ""
+    for wait in (0, 5, 15, 30):
+        time.sleep(wait)
+        try:
+            data, _ = fetch(url)
+            got = hashlib.sha256(data).hexdigest()
+            if len(data) == size and got == want_sha:
+                return
+            last = f"read back {len(data)} bytes, digest {got[:12]}"
+        except (urllib.error.URLError, RuntimeError, TimeoutError) as e:
+            last = f"read back: {e}"[:200]
+    raise RuntimeError(last)
+
+
+plain_cache = {}
+
+
+def plain_of(job):
+    if job["file"] not in plain_cache:
+        plain_cache[job["file"]] = fetch(job["plain"])[0]
+    return plain_cache[job["file"]]
+
+
+def upload(job):
+    plain = plain_of(job)
+    if job["kind"] == "plain":
+        data = plain
+    else:
+        tail, headers = fetch(job["tail"])
+        body_end, source, total = (int(headers[h]) for h in ("X-Sabbaq-Body-End", "X-Sabbaq-Source-Size", "X-Sabbaq-Total"))
+        if source != len(plain):
+            raise RuntimeError(f"the plain file is {len(plain)} bytes, the server's {source}")
+        data = plain[:body_end] + tail
+        if len(data) != total:
+            raise RuntimeError(f"built {len(data)} bytes, the server's {total}")
+    sha = hashlib.sha256(data).hexdigest()
+    ensure_release(job["tag"])
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, job["asset"])
+        with open(path, "wb") as f:
+            f.write(data)
+        gh("release", "upload", job["tag"], path, "--clobber")
+    read_back(job["tag"], job["asset"], sha, len(data))
+    return len(data), sha
+
+
+def main():
+    jobs = rpc("mirror_jobs", {}) or []
+    print(f"{len(jobs)} jobs")
+    failed = 0
+    for job in jobs:
+        try:
+            if job["op"] == "remove":
+                gh("release", "delete-asset", job["tag"], job["asset"], "-y", ok_missing=True)
+                rpc("mirror_report", {"p_token": job["token"], "p_ok": True})
+                print(f"removed {job['tag']}/{job['asset']}")
+            else:
+                size, sha = upload(job)
+                rpc("mirror_report", {"p_token": job["token"], "p_ok": True, "p_size": size, "p_sha256": sha})
+                print(f"uploaded {job['tag']}/{job['asset']} {size} {sha[:12]}")
+        except Exception as e:  # each job reports its own failure; the others go on
+            failed += 1
+            reason = f"{type(e).__name__}: {e}"[:300]
+            print(f"failed {job['tag']}/{job['asset']}: {reason}", file=sys.stderr)
+            try:
+                rpc("mirror_report", {"p_token": job["token"], "p_ok": False, "p_error": reason})
+            except Exception as r:
+                print(f"report failed: {r}", file=sys.stderr)
+    # A failed job is the server's to try again; the run fails so the repository's Actions page shows it.
+    sys.exit(1 if failed else 0)
+
+
+main()

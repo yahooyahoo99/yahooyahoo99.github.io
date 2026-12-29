@@ -1,0 +1,33 @@
+# Sabbaq's files as GitHub release assets of this repository, so drivers download them from GitHub and not from the Supabase server
+# (Sabbaq migration 0384). The server keeps the list and hands out the jobs; this workflow uploads, checks and reports. It uses
+# only this repository's own token: no key is stored anywhere.
+name: downloads
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: downloads
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - name: Upload, check and report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # The project's public address and publishable key, the same the apps and server.json carry.
+          SUPABASE_URL: https://rxioktlmecdpuyokyatl.supabase.co
+          SUPABASE_KEY: sb_publishable_mYzU_6F5Eam-ok_opLTsCw_8SnBSx6n
+        run: python3 .github/scripts/downloads.py
