@@ -28,6 +28,20 @@ def rpc(name, body):
 
 SERVER_HOST = urllib.parse.urlsplit(URL).hostname
 NAME = re.compile(r"^sabbaq-[0-9A-Za-z._-]{1,120}$")
+# Where a GitHub release download may lead; the server's own files never redirect.
+ASSET_HOSTS = {"release-assets.githubusercontent.com", "objects.githubusercontent.com"}
+
+
+class Hops(urllib.request.HTTPRedirectHandler):
+    """Every redirect checked again: only https, only from github.com to its release-asset hosts."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        src, dst = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        if src.hostname not in ({"github.com"} | ASSET_HOSTS) or dst.scheme != "https" or dst.hostname not in ASSET_HOSTS:
+            raise RuntimeError(f"refused redirect to {dst.scheme}://{dst.hostname}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+OPENER = urllib.request.build_opener(Hops)
 
 
 def fetch(url, host=None):
@@ -37,7 +51,7 @@ def fetch(url, host=None):
     if parts.scheme != "https" or parts.hostname != (host or SERVER_HOST):
         raise RuntimeError(f"refused address {parts.scheme}://{parts.hostname}")
     req = urllib.request.Request(url, headers={"User-Agent": "sabbaq-downloads", "Cache-Control": "no-cache"})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+    with OPENER.open(req, timeout=TIMEOUT) as r:
         if r.status != 200:
             raise RuntimeError(f"{r.status} {url}")
         data = r.read()
