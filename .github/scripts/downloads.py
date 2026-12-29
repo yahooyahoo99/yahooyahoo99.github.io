@@ -1,5 +1,5 @@
 """Sabbaq's files on GitHub (Sabbaq migration 0384): the jobs come from the server (mirror_jobs), each result goes back to it
-(mirror_report). An upload is read back from GitHub and its digest compared before it is reported; the server checks its size
+(mirror_report), both through the server's gate with this run's GitHub OIDC token. An upload is read back from GitHub and its digest compared before it is reported; the server checks its size
 again before any driver is sent to it. Every failure is reported with its reason and tried again later by the server's schedule."""
 import hashlib
 import json
@@ -19,29 +19,23 @@ REPO = os.environ["REPO"]
 TIMEOUT = 120
 
 
-def rpc(name, body):
-    req = urllib.request.Request(f"{URL}/rest/v1/rpc/{name}", data=json.dumps(body).encode(), method="POST",
-                                 headers={"apikey": KEY, "Content-Type": "application/json"})
+GATE = f"{URL}/functions/v1/mirror-gate"
+
+
+def oidc():
+    """This run's identity, signed by GitHub for the server's gate (the job needs id-token: write)."""
+    req = urllib.request.Request(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=sabbaq-mirror",
+                                 headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read())["value"]
+
+
+def gate(body):
+    """The server's only door for this workflow: the run's OIDC token, renewed for each call (it lives minutes)."""
+    req = urllib.request.Request(GATE, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Authorization": "Bearer " + oidc(), "apikey": KEY, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read() or b"null")
-
-
-SERVER_HOST = urllib.parse.urlsplit(URL).hostname
-NAME = re.compile(r"^sabbaq-[0-9A-Za-z._-]{1,120}$")
-# Where a GitHub release download may lead; the server's own files never redirect.
-ASSET_HOSTS = {"release-assets.githubusercontent.com", "objects.githubusercontent.com"}
-
-
-class Hops(urllib.request.HTTPRedirectHandler):
-    """Every redirect checked again: only https, only from github.com to its release-asset hosts."""
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        src, dst = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
-        if src.hostname not in ({"github.com"} | ASSET_HOSTS) or dst.scheme != "https" or dst.hostname not in ASSET_HOSTS:
-            raise RuntimeError(f"refused redirect to {dst.scheme}://{dst.hostname}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-OPENER = urllib.request.build_opener(Hops)
 
 
 def fetch(url, host=None):
@@ -125,7 +119,7 @@ def upload(job):
 
 
 def main():
-    jobs = rpc("mirror_jobs", {}) or []
+    jobs = gate({"op": "jobs"}) or []
     print(f"{len(jobs)} jobs")
     failed = 0
     for job in jobs:
@@ -135,18 +129,18 @@ def main():
                 raise RuntimeError("refused name")
             if job["op"] == "remove":
                 gh("release", "delete-asset", job["tag"], job["asset"], "-y", ok_missing=True)
-                rpc("mirror_report", {"p_token": job["token"], "p_ok": True})
+                gate({"op": "report", "kind": "remove", "token": job["token"], "ok": True})
                 print(f"removed {job['tag']}/{job['asset']}")
             else:
                 size, sha = upload(job)
-                rpc("mirror_report", {"p_token": job["token"], "p_ok": True, "p_size": size, "p_sha256": sha})
+                gate({"op": "report", "kind": "upload", "token": job["token"], "ok": True, "size": size, "sha256": sha})
                 print(f"uploaded {job['tag']}/{job['asset']} {size} {sha[:12]}")
         except Exception as e:  # each job reports its own failure; the others go on
             failed += 1
             reason = f"{type(e).__name__}: {e}"[:300]
             print(f"failed {job['tag']}/{job['asset']}: {reason}", file=sys.stderr)
             try:
-                rpc("mirror_report", {"p_token": job["token"], "p_ok": False, "p_error": reason})
+                gate({"op": "report", "kind": job["op"], "token": job["token"], "ok": False, "error": reason})
             except Exception as r:
                 print(f"report failed: {r}", file=sys.stderr)
     # A failed job is the server's to try again; the run fails so the repository's Actions page shows it.

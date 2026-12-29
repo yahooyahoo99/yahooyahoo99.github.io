@@ -10,6 +10,8 @@ on:
 
 permissions:
   contents: write
+  # The run proves who it is to the server's gate (mirror-gate) with GitHub's OIDC token; no key is stored.
+  id-token: write
 
 concurrency:
   group: downloads
