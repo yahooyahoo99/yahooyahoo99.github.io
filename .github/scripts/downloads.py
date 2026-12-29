@@ -4,11 +4,13 @@ again before any driver is sent to it. Every failure is reported with its reason
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 URL = os.environ["SUPABASE_URL"].rstrip("/")
@@ -24,8 +26,16 @@ def rpc(name, body):
         return json.loads(r.read() or b"null")
 
 
-def fetch(url):
-    """The body and headers; raises on anything but 200, and on a body shorter than announced."""
+SERVER_HOST = urllib.parse.urlsplit(URL).hostname
+NAME = re.compile(r"^sabbaq-[0-9A-Za-z._-]{1,120}$")
+
+
+def fetch(url, host=None):
+    """The body and headers; raises on anything but 200, and on a body shorter than announced. Only https, and only the
+    server's own host (or the one given): a job never makes this workflow read anything else."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or parts.hostname != (host or SERVER_HOST):
+        raise RuntimeError(f"refused address {parts.scheme}://{parts.hostname}")
     req = urllib.request.Request(url, headers={"User-Agent": "sabbaq-downloads", "Cache-Control": "no-cache"})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         if r.status != 200:
@@ -58,7 +68,7 @@ def read_back(tag, asset, want_sha, size):
     for wait in (0, 5, 15, 30):
         time.sleep(wait)
         try:
-            data, _ = fetch(url)
+            data, _ = fetch(url, host="github.com")
             got = hashlib.sha256(data).hexdigest()
             if len(data) == size and got == want_sha:
                 return
@@ -106,6 +116,9 @@ def main():
     failed = 0
     for job in jobs:
         try:
+            # The names go to the file system and to gh: only the server's own pattern, never an option or a path.
+            if not (NAME.match(job["tag"]) and NAME.match(job["asset"]) and job["asset"].endswith(".apk")):
+                raise RuntimeError("refused name")
             if job["op"] == "remove":
                 gh("release", "delete-asset", job["tag"], job["asset"], "-y", ok_missing=True)
                 rpc("mirror_report", {"p_token": job["token"], "p_ok": True})
